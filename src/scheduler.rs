@@ -18,10 +18,16 @@ pub(super) struct Track {
     merged: usize,
 }
 impl Track {
-    fn open(input: &Path, seg: usize, overlap: f64, stems: usize) -> Result<Self> {
+    fn open(
+        input: &Path,
+        seg: usize,
+        overlap: f64,
+        stems: usize,
+        notify: impl FnMut(String) -> Result<()>,
+    ) -> Result<Self> {
         let started = Instant::now();
-        let (data, sr) =
-            audio::read(input).with_context(|| format!("Reading {}", input.display()))?;
+        let (data, sr) = audio::read_media(input, notify)
+            .with_context(|| format!("Reading {}", input.display()))?;
         let n_in = data.len();
         let audio = Arc::new(audio::resample(data, sr, RATE));
         let n = audio.len();
@@ -181,7 +187,20 @@ pub(super) fn process(
                 // Limit decoded tracks and outstanding result buffers to one per GPU.
                 while tracks.len() < workers.len() && head + tracks.len() < count {
                     let input = &job.inputs[head + tracks.len()];
-                    tracks.push_back(Track::open(input, seg, job.overlap, ids.len())?);
+                    tracks.push_back(Track::open(
+                        input,
+                        seg,
+                        job.overlap,
+                        ids.len(),
+                        |message| {
+                            report(Progress {
+                                message: message.into(),
+                                track: None,
+                                fraction: head as f32 / count as f32,
+                            });
+                            check()
+                        },
+                    )?);
                     check()?;
                 }
                 let solo = tracks.len() == 1;
@@ -244,7 +263,12 @@ pub(super) fn process(
                 let name = input.file_name().unwrap().to_string_lossy();
                 if tracks[0].merged == tracks[0].offsets.len() {
                     report(Progress {
-                        message: format!("Saving {name}").into(),
+                        message: format!(
+                            "Saving {name}\nSegments completed: {} of {}",
+                            tracks[0].merged,
+                            tracks[0].offsets.len()
+                        )
+                        .into(),
                         track: Some(timing),
                         fraction: (total / count as f64) as f32,
                     });
@@ -261,20 +285,22 @@ pub(super) fn process(
                 let status = workers
                     .iter()
                     .filter_map(|w| {
-                        w.pending.as_ref().filter(|p| p.frames.is_none()).map(|p| {
-                            format!(
-                                "GPU {} → #{} [{}–{}]",
-                                w.device,
-                                p.track + 1,
-                                p.start + 1,
-                                p.start + p.indices.len()
-                            )
-                        })
+                        w.pending
+                            .as_ref()
+                            .filter(|p| p.frames.is_none())
+                            .map(|p| format!("GPU {}: file {}", w.device, p.track + 1))
                     })
                     .collect::<Vec<_>>()
                     .join("   ");
                 report(Progress {
-                    message: format!("[{}/{}] {name} · {status}", head + 1, count).into(),
+                    message: format!(
+                        "File {} of {}: {name}\nSegments completed: {} of {}    {status}",
+                        head + 1,
+                        count,
+                        tracks[0].merged,
+                        tracks[0].offsets.len()
+                    )
+                    .into(),
                     track: Some(timing),
                     fraction: (total / count as f64) as f32,
                 });

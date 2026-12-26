@@ -47,3 +47,7 @@
 !/src/model/spectral.rs
 !/src/scheduler.rs
 !/src/tests.rs
+!/Player/Preview.cs
+!/src/ffmpeg.rs
+!/assets/DF-cli.ico
+!/assets/cli.rc

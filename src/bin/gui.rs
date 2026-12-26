@@ -76,6 +76,7 @@ const NAMES: [&str; 4] = [
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 enum Language {
     English,
     Russian,
@@ -94,37 +95,6 @@ impl Language {
             &message.english,
             message.russian.as_deref().unwrap_or(&message.english),
         )
-    }
-
-    fn path() -> Option<PathBuf> {
-        #[cfg(windows)]
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-        #[cfg(target_os = "linux")]
-        let base = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")));
-        Some(
-            base.filter(|p| p.is_absolute())?
-                .join("DeFormer")
-                .join("language"),
-        )
-    }
-
-    #[cfg(test)]
-    fn load(path: &Path) -> Option<Self> {
-        match std::fs::read_to_string(path).ok()?.trim() {
-            "en" => Some(Self::English),
-            "ru" => Some(Self::Russian),
-            _ => None,
-        }
-    }
-
-    fn save(self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, self.text("en", "ru"))
     }
 }
 
@@ -511,7 +481,7 @@ impl App {
         let lang = self.language;
         let empty = self.job.inputs.is_empty();
         let title = if empty {
-            lang.text("Drop audio files here", "Перетащите музыку сюда")
+            lang.text("Drop audio or video files here", "Перетащите музыку сюда")
                 .into()
         } else {
             format!(
@@ -521,7 +491,7 @@ impl App {
             )
         };
         let details = if empty {
-            "WAV, FLAC, MP3, OGG, M4A".into()
+            "WAV, FLAC, MP3, Opus, MP4, MKV and more".into()
         } else {
             self.job
                 .inputs
@@ -568,11 +538,19 @@ impl App {
                         )
                         .clicked()
                         && let Some(files) = rfd::FileDialog::new()
-                            .set_title(lang.text("Choose audio files", "Выберите аудиофайлы"))
-                            .add_filter(
-                                lang.text("Audio", "Аудио"),
-                                &["wav", "flac", "mp3", "ogg", "m4a", "aac"],
+                            .set_title(
+                                lang.text("Choose audio or video files", "Выберите аудиофайлы"),
                             )
+                            .add_filter(
+                                lang.text("Audio and video", "Аудио"),
+                                &[
+                                    "wav", "flac", "mp3", "ogg", "m4a", "aac", "opus", "oga",
+                                    "wma", "aif", "aiff", "alac", "ape", "ac3", "dts", "mp4",
+                                    "m4v", "mkv", "webm", "mov", "avi", "wmv", "mpg", "mpeg", "ts",
+                                    "mts", "m2ts", "flv",
+                                ],
+                            )
+                            .add_filter("All files", &["*"])
                             .pick_files()
                     {
                         self.add_files(files);
@@ -983,7 +961,7 @@ impl App {
                     lang.message(&self.status)
                 } else if self.job.inputs.is_empty() {
                     lang.text(
-                        "Add an audio file to get started",
+                        "Add an audio or video file to get started",
                         "Добавьте аудиофайл для начала работы",
                     )
                 } else if !ready {
@@ -1233,19 +1211,6 @@ impl App {
                         }
                         ui.label(Text::new("DeFormer").strong().size(27.));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add_enabled_ui(false, |ui| {
-                                ui.selectable_value(
-                                    &mut self.language,
-                                    Language::Russian,
-                                    "Русский",
-                                );
-                                ui.selectable_value(
-                                    &mut self.language,
-                                    Language::English,
-                                    "English",
-                                );
-                            });
-                            ui.separator();
                             caption(ui, "CUDA ONLY");
                         });
                     });
@@ -1277,7 +1242,6 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let previous = self.language;
         let old_folder = self.job.out.clone();
         let model = self.job.ckpt.clone();
         let format = self.job.format;
@@ -1311,11 +1275,6 @@ impl eframe::App for App {
             } else {
                 ctx.request_repaint_after(delay.saturating_sub(changed.elapsed()));
             }
-        }
-        if self.language != previous
-            && let Some(path) = Language::path()
-        {
-            let _ = self.language.save(&path);
         }
     }
 
@@ -1709,19 +1668,6 @@ fn check_stems(run: bool) {
 }
 
 #[test]
-fn language_preference_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("DeFormer/language");
-    assert_eq!(Language::load(&file), None);
-    for language in [Language::Russian, Language::English] {
-        language.save(&file).unwrap();
-        assert_eq!(Language::load(&file), Some(language));
-    }
-    std::fs::write(&file, "invalid").unwrap();
-    assert_eq!(Language::load(&file), None);
-}
-
-#[test]
 fn switching_language_keeps_progress_and_error_details() {
     let ctx = egui::Context::default();
     let mut app = App::new(&ctx, Language::English);
@@ -1794,7 +1740,7 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "DeFormer Multi-GPU 2.0",
+        "DeFormer Multi-GPU 2.1",
         opts,
         Box::new(|cc| {
             let language = Language::English;

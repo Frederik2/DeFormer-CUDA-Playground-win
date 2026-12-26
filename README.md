@@ -1,4 +1,4 @@
-# DeFormer Multi-GPU 2.0
+# DeFormer Multi-GPU 2.1
 
 A Windows stem separator with a synchronized comparison player. Based on
 [mryolkis/deformer](https://github.com/mryolkis/deformer) and Meta's DeFormer.
@@ -7,13 +7,21 @@ progress tracking and a WPF player with layer switching, remixing and export.
 
 ## Windows release
 
-Download **DeFormer-2.0.0-Windows-x64.zip** from [Releases](https://github.com/Frederik2/DeFormer-CUDA-Playground-win/releases/latest).
+Download **DeFormer-2.1-Windows-x64.zip** from [Releases](https://github.com/Frederik2/DeFormer-CUDA-Playground-win/releases/latest).
 Extract the entire ZIP into a writable folder and keep the Playback subfolder in place.
 
 * Use a current NVIDIA driver and a GPU with compute capability 8.0 or higher.
 * For the comparison player install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0).
-* For playback and Opus export, obtain a [Windows FFmpeg build](https://ffmpeg.org/download.html#build-windows) with libopus and put ffmpeg.exe next to deformer-gui.exe. FFmpeg is a separate download.
+* Keep deformer.exe beside deformer-gui.exe. For playback, Opus export or unsupported inputs, the app looks for FFmpeg locally, on PATH and in common install locations. If missing, it downloads [Gyan Essentials](https://www.gyan.dev/ffmpeg/builds/), verifies the published SHA-256, and extracts ffmpeg.exe into the app folder.
 * Start deformer-gui.exe. Allow disk space and internet access for the first model and missing CUDA libraries. These are cached for reuse.
+
+## New in 2.1
+
+* Open Opus and video files. FFmpeg reads the first audio stream if native decoding fails.
+* See completed segments and file assignments for each GPU.
+* Load comparison layers in parallel. Compatible WAVs play directly. Decoded previews use bounded RAM and temporary files that Windows removes on close.
+* Drag the larger Switch handle or use either row of digits (Num Lock on for keypad digits). Press 0 for the first visible layer.
+* The English interface hides language controls. Mint lettering identifies the GUI and gray lettering identifies the CLI.
 
 ## Build on Windows x64
 
@@ -27,11 +35,10 @@ dotnet publish Host -c Release -o Playback
 Copy-Item target/release/deformer.exe,target/release/deformer-gui.exe .
 ~~~
 
-Place a compatible FFmpeg executable with libopus support alongside the two
-executables as ffmpeg.exe. Keep the Playback directory beside them. Use a
+Keep the Playback directory beside them. Use a
 writable application folder and an NVIDIA GPU with a compatible driver.
 Run deformer-gui.exe. Missing model weights and CUDA runtime components
-download separately on first use. Select ALL or a specific GPU, add audio,
+download separately on first use. Select ALL or a specific GPU, add audio or video,
 choose stems and start separation. Open the player after the first track finishes.
 
 ## Development

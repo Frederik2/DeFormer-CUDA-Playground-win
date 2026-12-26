@@ -24,7 +24,36 @@
      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <StackPanel x:Name="Selector" Margin="0,0,18,0">
       <TextBlock Text="Track comparison" Margin="0,0,0,6"/>
-      <Slider x:Name="Tracks" TickFrequency="1" TickPlacement="BottomRight" SmallChange="1" LargeChange="1" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" ValueChanged="Switch" AutomationProperties.Name="Track"/>
+      <Slider x:Name="Tracks" TickFrequency="1" TickPlacement="BottomRight" SmallChange="1" LargeChange="1" IsSnapToTickEnabled="True" IsMoveToPointEnabled="True" ValueChanged="Switch" AutomationProperties.Name="Track" Height="42">
+       <Slider.Template>
+        <ControlTemplate TargetType="Slider">
+         <Grid Background="Transparent">
+          <Border Height="5" Margin="17,0" CornerRadius="2" Background="#536B82"/>
+          <TickBar Placement="Bottom" Fill="#A9BED1" Height="6" VerticalAlignment="Bottom" ReservedSpace="34"
+                   Minimum="{TemplateBinding Minimum}" Maximum="{TemplateBinding Maximum}" TickFrequency="1"/>
+          <Track x:Name="PART_Track" Height="36" VerticalAlignment="Center">
+           <Track.Thumb>
+            <Thumb Width="34" Height="36" Cursor="Hand">
+             <Thumb.Template>
+              <ControlTemplate TargetType="Thumb">
+               <Grid Background="Transparent">
+                <Border x:Name="Knob" Width="20" Height="28" Background="#79DFC2" CornerRadius="7">
+                 <Border Background="#24544A" Width="3" Height="12" CornerRadius="1"/>
+                </Border>
+               </Grid>
+               <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Knob" Property="Background" Value="#B4FFE6"/></Trigger>
+                <Trigger Property="IsDragging" Value="True"><Setter TargetName="Knob" Property="Background" Value="White"/></Trigger>
+               </ControlTemplate.Triggers>
+              </ControlTemplate>
+             </Thumb.Template>
+            </Thumb>
+           </Track.Thumb>
+          </Track>
+         </Grid>
+        </ControlTemplate>
+       </Slider.Template>
+      </Slider>
       <TextBlock x:Name="Label" Foreground="#79DFC2" FontWeight="SemiBold" Margin="0,7,0,0" TextWrapping="Wrap"/>
      </StackPanel>
      <StackPanel x:Name="Mixer" Visibility="Collapsed" Margin="0,0,16,0">

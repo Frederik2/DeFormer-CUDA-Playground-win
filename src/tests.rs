@@ -551,9 +551,9 @@ fn multiple_gpus_match_single_gpu() -> Result<()> {
             assert!((done..=1.).contains(&p.fraction));
             done = p.fraction;
             let msg = p.message.english;
-            both |= msg.contains(&format!("GPU {} → #1", devices[0].0))
+            both |= msg.contains(&format!("GPU {}: file 1", devices[0].0))
                 && msg.contains(&format!(
-                    "GPU {} → #{}",
+                    "GPU {}: file {}",
                     devices[1].0,
                     if mode == "one" { 1 } else { 2 }
                 ));

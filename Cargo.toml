@@ -1,6 +1,6 @@
 [package]
 name = "deformer"
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 description = "Music source separation with Meta DeFormer in Rust"
 # Based on https://github.com/mryolkis/deformer

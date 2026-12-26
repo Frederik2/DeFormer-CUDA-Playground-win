@@ -4,6 +4,17 @@ use std::io::IsTerminal;
 use std::sync::atomic::AtomicBool;
 
 fn main() -> anyhow::Result<()> {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--resolve-ffmpeg")
+    {
+        let path = deformer::ffmpeg::resolve(|s| {
+            eprintln!("{s}");
+            Ok(())
+        })?;
+        println!("{}", path.display());
+        return Ok(());
+    }
     let interactive = std::io::stderr().is_terminal();
     let mut previous = String::new();
     let result = Job::parse().separate(

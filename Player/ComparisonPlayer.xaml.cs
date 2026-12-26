@@ -314,6 +314,14 @@ public partial class ComparisonPlayer : UserControl, IDisposable
         catch (Exception ex) { Status.Text = LastError = ex.Message; Status.Visibility = Visibility.Visible; }
     }
 
+    internal void SelectDigit(Key key){
+        int index=key switch{
+            >= Key.D0 and <= Key.D9 => key-Key.D0,
+            >= Key.NumPad0 and <= Key.NumPad9 => key-Key.NumPad0,
+            _ => -1
+        };
+        if(index>=0 && index<=Tracks.Maximum)Tracks.Value=index;
+    }
     void Shortcut(object sender, KeyEventArgs e)
     {
         if (Audio == null || Keyboard.Modifiers != ModifierKeys.None || Sources.IsDropDownOpen) return;
@@ -327,8 +335,8 @@ public partial class ComparisonPlayer : UserControl, IDisposable
             case Key.Left: Tracks.Value = Math.Max(0,Tracks.Value-1); break;
             case Key.Right: Tracks.Value = Math.Min(Tracks.Maximum,Tracks.Value+1); break;
             case >= Key.D0 and <= Key.D9:
-                int i = e.Key - Key.D0;
-                if (i <= Tracks.Maximum) Tracks.Value = i;
+            case >= Key.NumPad0 and <= Key.NumPad9:
+                SelectDigit(e.Key);
                 break;
             default: return;
         }

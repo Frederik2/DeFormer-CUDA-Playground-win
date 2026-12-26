@@ -1,6 +1,7 @@
 mod audio;
 mod checkpoint;
 mod cuda;
+pub mod ffmpeg;
 pub use cuda::{cuda_devices, prepare_cuda, prepare_cuda_on};
 mod model;
 mod scheduler;
@@ -64,7 +65,7 @@ impl Format {
 
 #[derive(Clone, Debug, Parser)]
 #[command(
-    version,
+    version = "2.1",
     about = "Separate music into 12 instrument stems with DeFormer"
 )]
 pub struct Job {
@@ -342,6 +343,16 @@ impl Job {
             });
             check()
         })?;
+        if matches!(self.format, Format::Opus) {
+            ffmpeg::resolve(|s| {
+                report(Progress {
+                    message: s.into(),
+                    track: None,
+                    fraction: 0.,
+                });
+                check()
+            })?;
+        }
         scheduler::process(
             self,
             &ids,

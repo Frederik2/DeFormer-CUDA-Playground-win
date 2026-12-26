@@ -16,7 +16,99 @@ use crate::Format;
 
 pub type Stereo = Vec<[f32; 2]>;
 
+#[cfg(test)]
 pub fn read(path: &Path) -> Result<(Stereo, u32)> {
+    read_media(path, |_| Ok(()))
+}
+pub fn read_media(path: &Path, notify: impl FnMut(String) -> Result<()>) -> Result<(Stereo, u32)> {
+    ensure!(path.is_file(), "File not found: {}", path.display());
+    match native(path) {
+        Ok(data) => Ok(data),
+        Err(err) => decode_ffmpeg(path, notify).with_context(|| {
+            format!(
+                "Native decoder: {err}. FFmpeg fallback failed for {}",
+                path.display()
+            )
+        }),
+    }
+}
+fn decode_ffmpeg(
+    path: &Path,
+    mut notify: impl FnMut(String) -> Result<()>,
+) -> Result<(Stereo, u32)> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let exe = crate::ffmpeg::resolve(&mut notify)?;
+    notify(format!("Reading audio with FFmpeg: {}", path.display()))?;
+    let mut child = crate::ffmpeg::command(&exe)
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file,pipe",
+            "-i",
+        ])
+        .arg(path)
+        .args([
+            "-map", "0:a:0", "-vn", "-ac", "2", "-ar", "48000", "-f", "f32le", "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut stdout = child.stdout.take().unwrap();
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stderr.read_to_end(&mut b);
+        b
+    });
+    let mut samples = Vec::new();
+    let mut buf = vec![0u8; 65536];
+    let mut left = 0;
+    let result = (|| -> Result<()> {
+        loop {
+            let n = stdout.read(&mut buf[left..])?;
+            if n == 0 {
+                break;
+            }
+            let len = left + n;
+            for b in buf[..len].chunks_exact(8) {
+                samples.push([
+                    f32::from_le_bytes(b[..4].try_into().unwrap()),
+                    f32::from_le_bytes(b[4..].try_into().unwrap()),
+                ]);
+            }
+            if samples.len() / 480000 != (samples.len() - len / 8) / 480000 {
+                notify(format!(
+                    "Reading {}: {} seconds decoded",
+                    path.display(),
+                    samples.len() / 48000
+                ))?;
+            }
+            left = len % 8;
+            buf.copy_within(len - left..len, 0);
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    let errors = errors.join().unwrap_or_default();
+    result?;
+    ensure!(
+        status.success() && left == 0 && !samples.is_empty(),
+        "No usable audio: {}",
+        String::from_utf8_lossy(&errors).trim()
+    );
+    ensure!(
+        samples.iter().flatten().all(|v| v.is_finite()),
+        "Non-finite audio samples"
+    );
+    Ok((samples, 48000))
+}
+fn native(path: &Path) -> Result<(Stereo, u32)> {
     let source = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
     let mut hint = Hint::new();
     if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
@@ -82,19 +174,8 @@ pub fn read(path: &Path) -> Result<(Stereo, u32)> {
 // Feed raw stereo frames directly to FFmpeg. Keep the same atomic output
 // handling as WAV and FLAC, even when the encoder exits early.
 fn encode_opus(file: &std::fs::File, samples: &[[f32; 2]], rate: u32) -> Result<()> {
-    use std::process::{Command, Stdio};
-    let name = if cfg!(windows) {
-        "ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
-    let local = std::env::current_exe()?.with_file_name(name);
-    let mut cmd = Command::new(if local.is_file() { local } else { name.into() });
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x08000000);
-    }
+    use std::process::Stdio;
+    let mut cmd = crate::ffmpeg::command(&crate::ffmpeg::resolve(|_| Ok(()))?);
     let mut child = cmd
         .args([
             "-hide_banner",

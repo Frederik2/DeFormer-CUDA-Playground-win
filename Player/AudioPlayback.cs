@@ -54,7 +54,16 @@ internal sealed class AudioPlayback : ISampleProvider, IDisposable
 
     public void Add(string path, bool raw = false)
     {
-        WaveStream reader = raw ? new RawSourceWaveStream(File.OpenRead(path), WaveFormat) : new WaveFileReader(path);
+        Add(raw ? new RawReader(File.OpenRead(path)) : new WaveFileReader(path));
+    }
+    sealed class RawReader:RawSourceWaveStream{
+        readonly Stream source;
+        public RawReader(Stream input):base(input,WaveFormat.CreateIeeeFloatWaveFormat(48000,2)){source=input;}
+        protected override void Dispose(bool disposing){
+            try{base.Dispose(disposing);}finally{if(disposing)source.Dispose();}
+        }
+    }
+    internal void Add(WaveStream reader){
         try
         {
             var f = reader.WaveFormat;

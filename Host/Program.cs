@@ -29,7 +29,7 @@ class Program
     [STAThread] static int Main(string[] args)
     {
         var app = new Application();
-        using var player = new ComparisonPlayer { FFmpegPath = Path.Combine(Root,"ffmpeg.exe") };
+        using var player = new ComparisonPlayer();
         var status = new TextBlock { Foreground=Brushes.LightGray, VerticalAlignment=VerticalAlignment.Center,
             Margin=new Thickness(14,0,0,0), TextTrimming=TextTrimming.CharacterEllipsis };
         try {
@@ -68,10 +68,32 @@ class Program
               catch (InvalidDataException) { watching = null; }
         };
         refresh.Start();
-        window.Closed += (_,_) => refresh.Stop();
+        using var lifetime=new CancellationTokenSource();
+        window.Closed += (_,_) => {refresh.Stop();lifetime.Cancel();};
+        async Task<string> Resolve(){
+            var cli=Path.Combine(Root,"deformer.exe");
+            if(!File.Exists(cli) && File.Exists(Path.Combine(Root,"ffmpeg.exe")))return Path.Combine(Root,"ffmpeg.exe");
+            var info=new System.Diagnostics.ProcessStartInfo(cli,"--resolve-ffmpeg"){
+                UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
+                StandardOutputEncoding=System.Text.Encoding.UTF8,StandardErrorEncoding=System.Text.Encoding.UTF8
+            };
+            using var process=System.Diagnostics.Process.Start(info)!;
+            using var reg=lifetime.Token.Register(()=>{try{process.Kill(true);}catch{}});
+            var output=process.StandardOutput.ReadToEndAsync();
+            string last="FFmpeg setup failed";
+            while(await process.StandardError.ReadLineAsync() is string line)
+                if(line.Length>0)status.Text=last=line;
+            await process.WaitForExitAsync(lifetime.Token);
+            if(process.ExitCode!=0)throw new IOException(last);
+            return (await output).Trim();
+        }
         async Task Load(string file) {
             try {
+                open.IsEnabled=false;
                 var sources = ReadBatch(file);
+                status.Text="Checking FFmpeg…";
+                player.FFmpegPath??=await Resolve();
+                lifetime.Token.ThrowIfCancellationRequested();
                 watching = file;
                 known = sources.Length;
                 size = 0;
@@ -79,6 +101,7 @@ class Program
                 await player.SetSourcesAsync(sources);
                 player.Focus();
             } catch(Exception ex) { status.Text = ex.Message; }
+            finally {open.IsEnabled=true;}
         }
         open.Click += async (_,_) => {
             if (player.IsExporting) return;

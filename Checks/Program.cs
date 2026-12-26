@@ -100,7 +100,19 @@ class Program
                 var two = ComparisonSource.DeFormer("two",y,new Dictionary<string,string>{{"keys",x}});
                 await player.SetSourcesAsync([one]);
                 Check(player.LastError == null,player.LastError);
+                player.Tracks.ApplyTemplate();
+                player.Tracks.Measure(new Size(400,42));
+                player.Tracks.Arrange(new Rect(0,0,400,42));
+                var rail=(System.Windows.Controls.Primitives.Track)player.Tracks.Template.FindName("PART_Track",player.Tracks);
+                Check(rail.Thumb.ActualWidth>=34 && rail.Thumb.ActualHeight>=36,"switch drag target");
                 Check(player.Picker.Visibility == Visibility.Collapsed && player.Tracks.Maximum==12,"single");
+                player.SelectDigit(System.Windows.Input.Key.NumPad5);
+                Check(player.Tracks.Value==5,"numpad layer");
+                player.SelectDigit(System.Windows.Input.Key.NumPad0);
+                Check(player.CurrentTrack.Path==x && player.Tracks.Value==0,"numpad input");
+                player.SelectDigit(System.Windows.Input.Key.D4);
+                player.SelectDigit(System.Windows.Input.Key.D0);
+                Check(player.CurrentTrack.Path==x && player.Tracks.Value==0,"top row input");
                 for(int i=1;i<=12;i++)
                 {
                     player.Tracks.Value=i;
@@ -191,6 +203,21 @@ class Program
                     await player.SetSourcesAsync([ComparisonSource.DeFormer("pcm",Make("mono",44100,true),new Dictionary<string,string>())]);
                     Check(player.LastError==null,player.LastError);
                     Check(player.Timeline.Maximum==1,"decode duration");
+                    await player.SetSourcesAsync([]);
+                    Check(Preview.Used==0,"released previous session RAM");
+                    var budget=Preview.Budget;
+                    foreach(long cap in new long[]{0,budget}){
+                        Preview.Budget=cap;
+                        using var decoded=new Session();
+                        await decoded.Load([new("a",Make("parallelA"+cap,44100,true)),new("b",Make("parallelB"+cap,44100,true))],args[0],CancellationToken.None);
+                        using var snapshot=decoded.Snapshot([0]);
+                        decoded.Audio.Seek(.25);decoded.Audio.Read(b,0,8);
+                        float sample=b[0];
+                        decoded.Dispose();
+                        snapshot.Seek(.25);snapshot.Read(b,0,8);
+                        Check(Math.Abs(sample-b[0])<0.00001,"decoded snapshot lifetime");
+                    }
+                    Check(Preview.Used==0,"released decoded snapshots");
                     using var session = new Session();
                     await session.Load([new("input",x),new("layer",y)],args[0],CancellationToken.None);
                     foreach(var ext in MixExport.Formats.Keys) {
