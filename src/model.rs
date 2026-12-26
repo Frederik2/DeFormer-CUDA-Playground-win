@@ -75,7 +75,11 @@ fn compile(t: usize, tiled: bool) -> Result<nvrtc::Ptx> {
 }
 
 impl Gpu {
-    pub fn load(ckpt: &Path, mut report: impl FnMut(Message) -> Result<()>) -> Result<Self> {
+    pub fn load(
+        ckpt: &Path,
+        device: usize,
+        mut report: impl FnMut(Message) -> Result<()>,
+    ) -> Result<Self> {
         std::thread::scope(|scope| {
             // All official checkpoints share one kernel configuration. Compile
             // it while verifying the file, before reading any of its contents.
@@ -84,14 +88,14 @@ impl Gpu {
                 checkpoint::official(ckpt).map(|_| scope.spawn(|| compile(FRAMES, true)));
             // Driver and cuBLAS startup are independent of checkpoint I/O.
             let gpu = scope.spawn(|| -> Result<_> {
-                let stream = CudaContext::new(0)?.default_stream();
+                let stream = CudaContext::new(device)?.default_stream();
                 let lt = CudaBlasLT::new(stream.clone())?;
                 Ok((stream, lt))
             });
             let path = checkpoint::resolve(ckpt, &mut report)?;
             report(Message::new(
-                format!("Loading {} · CUDA", path.display()),
-                format!("Загрузка {} · CUDA", path.display()),
+                format!("Loading {} · CUDA {device}", path.display()),
+                format!("Загрузка {} · CUDA {device}", path.display()),
             ))?;
             let (cfg, weights) = checkpoint::load(&path)?;
             let t = cfg.frames();
@@ -530,10 +534,9 @@ fn benchmark_m() -> Result<()> {
 #[cfg(test)]
 fn benchmark(model: &str) -> Result<()> {
     crate::prepare_cuda(&std::sync::atomic::AtomicBool::new(false), |_| {})?;
-    let g = Gpu::load(
-        Path::new(&format!("models/deformer_{model}.pt")),
-        |_| Ok(()),
-    )?;
+    let g = Gpu::load(Path::new(&format!("models/deformer_{model}.pt")), 0, |_| {
+        Ok(())
+    })?;
     let (a, sr) = crate::audio::read(Path::new("tests/fixtures/s.wav"))?;
     ensure!(a.len() == 176400 && sr == 44100);
     let mut x = g.stft(&a, &[0])?.pop().unwrap();

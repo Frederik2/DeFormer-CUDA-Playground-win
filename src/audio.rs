@@ -79,6 +79,74 @@ pub fn read(path: &Path) -> Result<(Stereo, u32)> {
     Ok((output, rate))
 }
 
+// Feed raw stereo frames directly to FFmpeg. Keep the same atomic output
+// handling as WAV and FLAC, even when the encoder exits early.
+fn encode_opus(file: &std::fs::File, samples: &[[f32; 2]], rate: u32) -> Result<()> {
+    use std::process::{Command, Stdio};
+    let name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
+    let local = std::env::current_exe()?.with_file_name(name);
+    let mut cmd = Command::new(if local.is_file() { local } else { name.into() });
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
+    }
+    let mut child = cmd
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "f32le",
+            "-ar",
+            &rate.to_string(),
+            "-ac",
+            "2",
+            "-i",
+            "pipe:0",
+            "-c:a",
+            "libopus",
+            "-ar",
+            "48000",
+            "-b:a",
+            "160k",
+            "-vbr",
+            "off",
+            "-f",
+            "opus",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(file.try_clone()?)
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Opus export requires FFmpeg with libopus beside DeFormer or on PATH")?;
+    let input = child.stdin.take().context("Missing FFmpeg input")?;
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(move || -> std::io::Result<()> {
+            let mut out = BufWriter::with_capacity(65536, input);
+            for sample in samples.iter().flatten() {
+                out.write_all(&sample.to_le_bytes())?;
+            }
+            out.flush()
+        });
+        let result = child.wait_with_output()?;
+        ensure!(
+            result.status.success(),
+            "Opus encoding failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        writer
+            .join()
+            .map_err(|_| anyhow::anyhow!("Opus input worker failed"))??;
+        Ok(())
+    })
+}
+
 pub fn write(
     path: &Path,
     samples: &[[f32; 2]],
@@ -109,6 +177,7 @@ pub fn write(
             }
             wav.finalize()?;
         }
+        Format::Opus => encode_opus(tmp.as_file(), samples, rate)?,
         Format::Flac => {
             let pcm: Vec<i32> = samples
                 .iter()

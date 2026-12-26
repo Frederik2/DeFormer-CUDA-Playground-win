@@ -1,162 +1,48 @@
-# DeFormer на Rust
+# DeFormer Multi-GPU 2.0
 
-[English guide](README.en.md) · [Скачать для Windows и Linux / Downloads](https://github.com/mryolkis/deformer/releases)
+A Windows stem separator with a synchronized comparison player. Based on
+[mryolkis/deformer](https://github.com/mryolkis/deformer) and Meta's DeFormer.
+This independent fork adds multi-GPU scheduling, output options including Opus,
+progress tracking and a WPF player with layer switching, remixing and export.
 
-Неофициальная реализация инференса [Meta DeFormer](https://github.com/facebookresearch/DeFormer).
-Одна модель разделяет музыкальную запись на 12 инструментальных дорожек.
-Можно сохранить их по отдельности или собрать один стереомикс из выбранных инструментов.
+## Windows release
 
-В приложении есть CLI `deformer` и графический интерфейс `deformer-gui` на английском и русском языках.
-Инференс работает через `cudarc` на видеокартах NVIDIA. Python, PyTorch, LibTorch и FFmpeg для сборки и запуска не требуются.
+Download **DeFormer-2.0.0-Windows-x64.zip** from [Releases](https://github.com/Frederik2/DeFormer-CUDA-Playground-win/releases/latest).
+Extract the entire ZIP into a writable folder and keep the Playback subfolder in place.
 
-## Быстрый старт
+* Use a current NVIDIA driver and a GPU with compute capability 8.0 or higher.
+* For the comparison player install the [x64 .NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0).
+* For playback and Opus export, obtain a [Windows FFmpeg build](https://ffmpeg.org/download.html#build-windows) with libopus and put ffmpeg.exe next to deformer-gui.exe. FFmpeg is a separate download.
+* Start deformer-gui.exe. Allow disk space and internet access for the first model and missing CUDA libraries. These are cached for reuse.
 
-Скачайте архив для Windows или Linux x86-64 из [Releases](https://github.com/mryolkis/deformer/releases) и распакуйте в отдельную папку. Для работы нужна видеокарта NVIDIA с compute capability от 8.0 и совместимый драйвер. Проверено на RTX 4070 с 12 ГиБ памяти.
+## Build on Windows x64
 
-Запустите **deformer-gui.exe** в Windows или **deformer-gui** в Linux. При первом запуске GUI проверит CUDA в фоне. В CLI проверка выполняется при первом задании. Справка и вывод версии доступны без GPU и сети.
+Install current stable Rust with Cargo, a matching C++ linker and Windows resource
+compiler (MSVC with Windows SDK or GNU with MinGW windres), and the .NET 10 SDK.
+Run these commands from the source directory in PowerShell.
 
-Кнопки **English** и **Русский** в правом верхнем углу меняют язык без перезапуска. Выбранные файлы, инструменты и настройки сохраняются при переключении. На русскоязычной системе программа впервые открывается на русском, на остальных — на английском. Выбор языка для следующих запусков хранится в `%LOCALAPPDATA%\DeFormer\language` в Windows и `$XDG_CONFIG_HOME/DeFormer/language` или `~/.config/DeFormer/language` в Linux.
+~~~powershell
+cargo build --release --locked --bins
+dotnet publish Host -c Release -o Playback
+Copy-Item target/release/deformer.exe,target/release/deformer-gui.exe .
+~~~
 
-В Ubuntu с X11 для запуска GUI требуется пакет `libxkbcommon-x11-0`. Заголовки диалогов выбора файлов следуют языку приложения, а системные кнопки — языку операционной системы.
+Place a compatible FFmpeg executable with libopus support alongside the two
+executables as ffmpeg.exe. Keep the Playback directory beside them. Use a
+writable application folder and an NVIDIA GPU with a compatible driver.
+Run deformer-gui.exe. Missing model weights and CUDA runtime components
+download separately on first use. Select ALL or a specific GPU, add audio,
+choose stems and start separation. Open the player after the first track finishes.
 
-Программа автоматически скачает пакеты с недостающими библиотеками CUDA и проверит SHA-256 каждого архива перед распаковкой. Запускать скрипты или устанавливать CUDA Toolkit не нужно. При установке с нуля потребуется около 1,3 ГБ трафика и до 3 ГБ свободного места без учёта весов модели. После подготовки библиотек и весов программа работает без интернета.
+## Development
 
-В окне виден прогресс. Кнопка **Остановить** прерывает загрузку. После остановки или ошибки нажмите **Повторить установку**. Программа заново скачает прерванный пакет и пропустит уже установленные компоненты.
+Run cargo test --release for the standard tests. The upstream test fixtures
+are included in the repository. Optional GPU tests require compatible hardware
+and some require separately downloaded model weights. The Windows ZIP excludes
+test data, models and preferences. README.en.md describes the original upstream version.
 
-| Система | Кэш библиотек GUI и CLI |
-|---|---|
-| Windows | `%LOCALAPPDATA%\DeFormer\cuda-12.1.1-cudnn-9.1` |
-| Linux | `$XDG_CACHE_HOME/DeFormer/cuda-12.1.1-cudnn-9.1` или `~/.cache/DeFormer/cuda-12.1.1-cudnn-9.1` |
+## Attribution
 
-В Windows учитываются DLL рядом с программой и в системном пути поиска. В Linux используются доступные системные библиотеки. В [списке пакетов](src/cuda/packages.rs) зафиксированы версии и SHA-256. В Windows установщик берёт архивы из каталогов NVIDIA [CUDA](https://developer.download.nvidia.com/compute/cuda/redist/redistrib_12.1.1.json) и [cuDNN](https://developer.download.nvidia.com/compute/cudnn/redist/redistrib_9.1.0.json). В Linux он распаковывает библиотеки NVIDIA из пакетов PyPI средствами Rust. Установка не меняет системный PATH и драйверы. Для GUI в Linux нужны X11 или Wayland, OpenGL и диалог выбора файлов через XDG Desktop Portal.
-
-1. Перетащите файлы в окно или нажмите **Выбрать файлы**.
-2. Выберите модель и отметьте нужные инструменты. По умолчанию включены все 12.
-3. Для отдельных файлов выберите **По дорожкам**. Чтобы убрать вокал, выберите **Микс**, снимите **Вокал** и нажмите **Сохранить микс**.
-4. После обработки откройте папку результата. Для каждого трека создаётся собственная папка. В режиме микса в неё записывается только `mix.wav` или `mix.flac`.
-
-Входные файлы остаются на компьютере. При первом выборе встроенной модели программа скачивает её веса. Для работы без сети можно выбрать локальный файл кнопкой **Файл…**.
-
-## Командная строка
-
-В Windows PowerShell замените `./deformer` на `.\deformer.exe`.
-
-```sh
-# Все 12 дорожек
-./deformer song.wav
-
-# Один микс без вокала
-./deformer song.wav --mix --exclude vocals
-
-# Один FLAC только с басом и ударными
-./deformer song.wav --mix --stems drums,bass --format flac
-
-# Две отдельные дорожки для каждого трека
-./deformer song.wav other.flac --ckpt m --stems vocals,piano -o tracks
-
-# Локальные веса и пакет до восьми окон
-./deformer song.mp3 --ckpt models/deformer_s.pt --overlap 0.5 --batch-size 8
-```
-
-| Параметр | Действие |
-| --- | --- |
-| `--ckpt` | `s` по умолчанию, `m`, `paper`, `paper-adv` либо путь к совместимому файлу DeFormer v1 |
-| `-o`, `--out` | Папка результатов, по умолчанию `./separated/<имя трека>/` |
-| `--stems` | Сохранить только перечисленные через запятую инструменты |
-| `--exclude` | Исключить инструменты из полного набора. Несовместим с `--stems` |
-| `--mix` | Сложить выбранные дорожки в один файл на каждый входной трек |
-| `--format` | `wav` (float32) по умолчанию или `flac` (PCM 24 бита) |
-| `--overlap` | Доля перекрытия окон от 0 включительно до 1 исключительно. По умолчанию 0.5 |
-| `--batch-size` | Максимальное число окон за один проход сети. От 1 до 16, по умолчанию 4 |
-| `--overwrite` | Разрешить замену существующих результатов. По умолчанию файлы защищены от перезаписи |
-
-Имена дорожек в порядке модели
-
-```text
-drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys, sitar, sfx, strings
-```
-
-Поддерживается моно и стерео в WAV, FLAC, MP3, Ogg Vorbis и M4A с AAC. Моно дублируется в оба канала.
-Результат сохраняет частоту дискретизации входа. На 44,1 кГц длина совпадает с числом декодированных кадров. На других частотах используется правило округления torchaudio. Из-за него у длинной записи иногда теряется несколько последних кадров. Одноимённые треки из разных папок запускайте отдельно с разными `--out`.
-
-Микс представляет собой сумму оценок модели без автоматической нормализации. Возможны остатки исключённых инструментов. Для сохранения пиков выше 0 dBFS используйте WAV. При записи FLAC значения ограничиваются диапазоном PCM.
-
-## Окна и видеопамять
-
-У всех четырёх официальных моделей [длина окна фиксирована](https://github.com/facebookresearch/DeFormer/blob/5adac7a7b51dab825457565a207fcfaae3d838cd/deformer/model/deformer.py#L164-L176) и составляет **4 секунды** (176 400 отсчётов при 44,1 кГц). При перекрытии 50% следующее окно начинается через 2 секунды. Пакет из четырёх окон охватывает до 10 секунд записи, из восьми — до 18 секунд. Каждое окно сохраняет свой контекст. Как и в [оригинальном Separator](https://github.com/facebookresearch/DeFormer/blob/5adac7a7b51dab825457565a207fcfaae3d838cd/deformer/inference.py#L91-L121), последнее окно выровнено по концу записи, а дополнение коротких входов нулями удаляется из результата.
-
-В GUI размер пакета задаётся в **Дополнительно → Окон в пакете**. Перед обработкой каждого файла программа оценивает свободную видеопамять и при необходимости уменьшает пакет. По диапазону `1–4/17` в строке прогресса видно, что вместе обрабатываются первые четыре окна из семнадцати. Для экономии VRAM используйте `--batch-size 1`. При увеличении пакета расход памяти растёт, а выигрыш во времени зависит от модели и видеокарты.
-
-## Модели и вычисления
-
-Оригинальные [веса Facebook Research](https://huggingface.co/facebook/DeFormer/tree/main) хранятся в `models/` относительно рабочего каталога. Для встроенных имён программа сверяет SHA-256 по [контрольным суммам издателя](https://huggingface.co/facebook/DeFormer/blob/5e8783ca563f997dc697bc10c0241a1e42d63ee7/checksums.sha256). Для явно указанного пути используйте проверенный источник.
-
-| Имя | Файл | Размер |
-| --- | --- | ---: |
-| `s` | `deformer_s.pt` | 184 МБ |
-| `m` | `deformer_m.pt` | 610 МБ |
-| `paper` | `deformer_paper.pt` | 623 МБ |
-| `paper-adv` | `deformer_paper_adv.pt` | 623 МБ |
-
-Программа читает конфигурацию и тензоры из `.pt` напрямую. При загрузке официальной модели программа параллельно проверяет SHA-256, инициализирует CUDA и cuBLASLt и компилирует ядра через NVRTC в несколько потоков. Веса свёрток и линейных слоёв преобразуются из FP32 в BF16 при чтении. Как в [оригинальном DeFormer](https://github.com/facebookresearch/DeFormer/blob/5adac7a7b51dab825457565a207fcfaae3d838cd/deformer/model/deformer.py), расчёты нормализации, softmax и накопление на тензорных ядрах выполняются в FP32.
-
-cuFFT выполняет прямое и обратное преобразования в FP32. В De-Mix каждое окно обрабатывается независимо. Для голов шириной 64 одно [ядро CUDA](src/model/kernels.cu) выполняет проекцию QKV, нормализацию и поворот Q и K. При ширине слоя, кратной 32, первая проекция MLP объединена с GELU. На S и M выходные проекции внимания по времени и большинства блоков MLP добавляются сразу к состоянию сети с сохранением промежуточного округления в BF16. При выборе отдельных дорожек последний блок по частоте пропускает ненужные строки запросов и проекций. Ключи и значения всех 12 источников сохраняются. Остальные матричные операции и свёртки выполняют cuBLASLt и cuDNN.
-
-Если в пакете встречаются полностью одинаковые окна, например при повторении фрагмента или тишине, сеть обрабатывает их один раз. Сравниваются все биты обоих каналов. [Сложение окон](src/lib.rs) и нормализация по фактической сумме весов Ханна сохраняют исходный порядок. Для пересчёта частоты и построения окна используются [те же правила округления](src/audio.rs), что и у эталона.
-
-На RTX 4070 все 12 выходов **DeFormer-M** совпали с оригинальным PyTorch 2.5.1+cu121 на девяти записях, включая пять разных окон с нестандартным хвостом и восемь повторяющихся окон. Побитово совпали 54 677 592 отсчёта float32 в 108 WAV. Отдельно проверены PyTorch 2.6.0+cu124 на трёх записях M, модель S и миниатюрная модель. Для сравнения важна версия cuFFT, поскольку она влияет на спектр уже при первом преобразовании. См. [методику, ограничения и скорость](BENCHMARK.md).
-
-Оперативная память для накопления выходного аудио растёт с длительностью записи и количеством файлов результата. В режиме микса накапливается одна стереодорожка.
-
-## Сборка из исходников
-
-Нужны актуальный стабильный Rust и системный компилятор C/C++. В Windows используйте MSVC с компонентами Visual Studio Build Tools для C++. В Ubuntu установите `build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgl1-mesa-dev libx11-dev nasm`.
-
-```sh
-cargo build --release --locked
-cargo build --release --locked --no-default-features --bin deformer
-```
-
-Первая команда собирает обе программы, вторая только CLI. Файлы появятся в `target/release/`. Сборка не требует GPU, CUDA Toolkit или nvcc.
-
-## Проверки и публикация
-
-```sh
-cargo fmt --all -- --check
-cargo clippy --locked --release --all-targets -- -D warnings
-cargo test --locked --release --all-targets
-```
-
-Обычные тесты выполняются без GPU и сети. Дополнительные [проверки CUDA](tests/fixtures/README.md) запускают инференс, тестируют микс, GUI и экспорт. После загрузки весов соответствующей модели можно проверить все 12 выходов на двух записях по контрольным суммам оригинала и измерить время сети.
-
-```sh
-cargo test --locked --release --lib exact_m_reference -- --ignored
-cargo test --locked --release --lib benchmark_m -- --ignored --nocapture
-cargo test --locked --release --lib exact_s_reference -- --ignored
-```
-
-Обученные веса в Git и архивы не включены.
-
-Для строгой проверки подготовьте две папки с результатами одного трека в формате WAV float32. Используйте один входной файл, одинаковые веса, устройство, версии библиотек, список инструментов, размер пакета и перекрытие окон. Сравнение с оригиналом и сравнение двух сборок Rust отвечают на разные вопросы.
-
-```sh
-cargo run --locked --release --example compare -- original/song candidate/song
-cargo run --locked --release --example compare -- previous-rust/song candidate/song
-```
-
-[Утилита сравнения](examples/compare.rs) проверяет имена файлов, формат, число каналов, частоту, длину и биты каждого отсчёта, включая знак нуля. Разные служебные поля заголовков WAV допустимы. При любом расхождении, отсутствии WAV или нечисловых значениях программа возвращает ненулевой код.
-
-[CI](.github/workflows/ci.yml) проверяет push и pull request в Windows и Linux. Для пробной упаковки без публикации откройте **Actions → Release → Run workflow**. Для локальной упаковки в PowerShell 7.3+ выполните `./scripts/package.ps1`.
-
-Для выпуска обновите версию в `Cargo.toml`, обновите `Cargo.lock` через `cargo check` и отправьте изменения в GitHub. Тег должен совпадать с версией пакета, например для версии 0.1.1-rc.5
-
-```sh
-git tag v0.1.1-rc.5
-git push origin v0.1.1-rc.5
-```
-
-[Release](.github/workflows/release.yml) повторяет проверки, собирает два CUDA-архива для Windows и Linux, генерирует `SHA256SUMS` и создаёт GitHub Release. Теги с суффиксом вроде `-rc.4` помечаются как предварительные выпуски. Публикация использует штатный `GITHUB_TOKEN` с правом записи только на последнем шаге.
-
-## Лицензия
-
-Основано на [DeFormer](https://github.com/facebookresearch/DeFormer) от Meta Platforms, авторы работы — Or Tal и Yossi Adi. Код адаптации и официальные веса распространяются по [CC BY-NC 4.0](LICENSE) для некоммерческого использования с указанием авторства. Сведения об изменениях и первоисточнике находятся в [NOTICE](NOTICE).
+See LICENSE and NOTICE for the upstream attribution and CC BY-NC 4.0 terms.
+Model weights, NVIDIA components, FFmpeg and other dependencies are distributed
+separately under their respective terms.

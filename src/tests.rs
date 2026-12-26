@@ -96,36 +96,9 @@ fn selected_stems_with_overlap_resampling_and_partial_batch() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires CUDA"]
-fn mix_matches_sum_of_selected_stems_only() -> Result<()> {
-    let out = tempfile::tempdir()?;
-    let mut job = example(out.path());
-    job.run(&AtomicBool::new(false), |_| {})?;
-    let separate = out.path().join("mix");
-    job.out = out.path().join("combined");
-    job.mix = true;
-    job.run(&AtomicBool::new(false), |_| {})?;
-    let folder = job.out.join("mix");
-    assert_eq!(folder.read_dir()?.count(), 1);
-    let (mix, sr) = audio::read(&folder.join("mix.wav"))?;
-    let (a, _) = audio::read(&separate.join("vocals.wav"))?;
-    let (b, _) = audio::read(&separate.join("strings.wav"))?;
-    assert_eq!((sr, mix.len()), (48000, 2215));
-    for ((x, y), z) in mix
-        .iter()
-        .flatten()
-        .zip(a.iter().flatten())
-        .zip(b.iter().flatten())
-    {
-        assert!((x - y - z).abs() < 1e-5);
-    }
-    Ok(())
-}
-
-#[test]
 fn exclude_vocals_keeps_other_eleven_stems() {
-    let mut job = Job::parse_from(["deformer", "song.wav", "--mix", "--exclude", "vocals"]);
-    assert!(job.mix);
+    let mut job = Job::parse_from(["deformer", "song.wav", "--exclude", "vocals"]);
+    assert!(Job::try_parse_from(["deformer", "song.wav", "--mix"]).is_err());
     let ids = job.selected().unwrap();
     assert_eq!(ids.len(), 11);
     assert!(!ids.contains(&2));
@@ -498,5 +471,120 @@ fn batched_windows_match_serial_with_overlap_and_resampling() -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn publish_each_completed_input() -> Result<()> {
+    let out = tempfile::tempdir()?;
+    let mut job = example(out.path());
+    let second = out.path().join("second.wav");
+    std::fs::copy(&job.inputs[0], &second)?;
+    job.inputs.push(second);
+    let mut snapshots = Vec::new();
+    job.separate_live(
+        &AtomicBool::new(false),
+        |_| {},
+        out.path(),
+        |path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            assert!(out.path().join("mix/vocals.wav").is_file());
+            assert_eq!(
+                out.path().join("second/vocals.wav").is_file(),
+                !snapshots.is_empty()
+            );
+            snapshots.push(text.lines().count());
+        },
+    )?;
+    assert_eq!(snapshots, [1, 2]);
+    Ok(())
+}
+
+#[test]
+fn all_is_default_and_numeric_devices_still_work() {
+    assert_eq!(
+        Job::parse_from(["deformer", "test.wav"]).device,
+        ALL_DEVICES
+    );
+    assert_eq!(
+        Job::parse_from(["deformer", "--device", "ALL", "test.wav"]).device,
+        ALL_DEVICES
+    );
+    assert_eq!(
+        Job::parse_from(["deformer", "--device", "1", "test.wav"]).device,
+        1
+    );
+    assert!(Job::try_parse_from(["deformer", "--device", "-1", "test.wav"]).is_err());
+}
+
+#[test]
+#[ignore = "requires two compatible CUDA devices"]
+fn multiple_gpus_match_single_gpu() -> Result<()> {
+    let devices = cuda_devices()?;
+    ensure!(devices.len() >= 2, "Two GPUs required");
+    let out = tempfile::tempdir()?;
+    let mut job = example(out.path());
+    let data: Stereo = (0..13513)
+        .map(|i| [(i % 101) as f32 / 123., (i % 71) as f32 / 100.])
+        .collect();
+    let file = out.path().join("different.wav");
+    audio::write(&file, &data, 48000, Format::Wav, false)?;
+    job.inputs = vec![file.clone()];
+    let cancel = AtomicBool::new(false);
+    for mode in ["one", "multiple"] {
+        if mode == "multiple" {
+            job.inputs.push("tests/fixtures/mix.wav".into());
+            let second = out.path().join("second.wav");
+            std::fs::copy(&file, &second)?;
+            job.inputs.push(second);
+        }
+        let reference = out.path().join(format!("{mode}-single"));
+        job.out = reference.clone();
+        job.device = devices[0].0;
+        job.run(&cancel, |_| {})?;
+        job.device = ALL_DEVICES;
+        job.out = out.path().join(mode);
+        let mut both = false;
+        let mut done = 0.;
+        job.run(&cancel, |p| {
+            assert!((done..=1.).contains(&p.fraction));
+            done = p.fraction;
+            let msg = p.message.english;
+            both |= msg.contains(&format!("GPU {} → #1", devices[0].0))
+                && msg.contains(&format!(
+                    "GPU {} → #{}",
+                    devices[1].0,
+                    if mode == "one" { 1 } else { 2 }
+                ));
+        })?;
+        assert!(both && done == 1.);
+        for input in &job.inputs {
+            for stem in &job.stems {
+                let rel = PathBuf::from(input.file_stem().unwrap()).join(format!("{stem}.wav"));
+                ensure!(
+                    std::fs::read(reference.join(&rel))? == std::fs::read(job.out.join(&rel))?,
+                    "Mismatch in {}",
+                    rel.display()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires CUDA"]
+fn stop_during_inference_releases_workers() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let job = example(dir.path());
+    let cancel = AtomicBool::new(false);
+    let result = job.run(&cancel, |progress| {
+        if progress.track.is_some() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(cancel.load(Ordering::Relaxed) && result.is_err());
+    assert_eq!(dir.path().read_dir()?.count(), 0);
     Ok(())
 }

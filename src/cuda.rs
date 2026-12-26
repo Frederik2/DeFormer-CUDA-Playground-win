@@ -202,13 +202,42 @@ impl Package<'_> {
     }
 }
 
-pub fn prepare_cuda(cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Result<()> {
+pub fn cuda_devices() -> Result<Vec<(usize, String)>> {
+    ensure!(
+        unsafe { cudarc::driver::sys::is_culib_present() },
+        Message::new("Install the NVIDIA driver.", "Установите драйвер NVIDIA")
+    );
+    result::init()?;
+    let mut devices = Vec::new();
+    for index in 0..result::device::get_count()? {
+        let device = result::device::get(index)?;
+        let major = unsafe {
+            result::device::get_attribute(
+                device,
+                CUdevice_attribute::CU_DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR,
+            )?
+        };
+        if major >= 8 {
+            let name = result::device::get_name(device)?;
+            devices.push((index as usize, format!("GPU {index} · {name}")));
+        }
+    }
+    Ok(devices)
+}
+
+pub fn prepare_cuda(cancel: &AtomicBool, report: impl FnMut(Progress)) -> Result<()> {
+    prepare_cuda_on(0, cancel, report)
+}
+
+pub fn prepare_cuda_on(
+    index: usize,
+    cancel: &AtomicBool,
+    mut report: impl FnMut(Progress),
+) -> Result<()> {
     static READY: OnceLock<()> = OnceLock::new();
     check(cancel)?;
-    if READY.get().is_some() {
-        return Ok(());
-    }
     report(Progress {
+        track: None,
         message: Message::new("Checking CUDA…", "Проверка CUDA…"),
         fraction: 0.,
     });
@@ -220,8 +249,9 @@ pub fn prepare_cuda(cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Re
     );
     // Query the device before downloading. Creating and releasing its primary
     // context here would make the model initialize the same context twice.
+    let ordinal = i32::try_from(index).context("Invalid CUDA device index")?;
     let major = result::init()
-        .and_then(|()| result::device::get(0))
+        .and_then(|()| result::device::get(ordinal))
         .and_then(|device| unsafe {
             // The driver returned a valid device ordinal in the preceding call.
             result::device::get_attribute(
@@ -240,6 +270,10 @@ pub fn prepare_cuda(cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Re
             "Для BF16 требуется NVIDIA с compute capability от 8.0",
         )
     );
+    // Library setup is shared, but every selected GPU must pass validation.
+    if READY.get().is_some() {
+        return Ok(());
+    }
     let dir = cache_dir()?;
     if PACKAGES.iter().any(|pkg| pkg.missing(&dir)) {
         fs::create_dir_all(&dir).with_context(|| format!("Creating {}", dir.display()))?;
@@ -258,6 +292,7 @@ pub fn prepare_cuda(cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Re
                 Err(std::fs::TryLockError::WouldBlock) => {
                     if !waiting {
                         report(Progress {
+                            track: None,
                             message: Message::new(
                                 "Another instance is installing CUDA…",
                                 "Другое окно устанавливает CUDA…",
@@ -288,6 +323,7 @@ pub fn prepare_cuda(cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Re
                     )
                 };
                 report(Progress {
+                    track: None,
                     message,
                     fraction: (done + bytes) as f32 / total as f32,
                 });

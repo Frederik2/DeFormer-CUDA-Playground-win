@@ -1,8 +1,21 @@
 mod audio;
 mod checkpoint;
 mod cuda;
-pub use cuda::prepare_cuda;
+pub use cuda::{cuda_devices, prepare_cuda, prepare_cuda_on};
 mod model;
+mod scheduler;
+
+pub const ALL_DEVICES: usize = usize::MAX;
+fn parse_device(value: &str) -> std::result::Result<usize, String> {
+    if value.eq_ignore_ascii_case("all") {
+        Ok(ALL_DEVICES)
+    } else {
+        value
+            .parse::<u32>()
+            .map(|n| n as usize)
+            .map_err(|_| "Use all or a CUDA device number".into())
+    }
+}
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +49,7 @@ pub const MAX_BATCH_SIZE: usize = 16;
 pub enum Format {
     Wav,
     Flac,
+    Opus,
 }
 
 impl Format {
@@ -43,6 +57,7 @@ impl Format {
         match self {
             Self::Wav => "wav",
             Self::Flac => "flac",
+            Self::Opus => "opus",
         }
     }
 }
@@ -53,11 +68,14 @@ impl Format {
     about = "Separate music into 12 instrument stems with DeFormer"
 )]
 pub struct Job {
+    /// All compatible GPUs or one CUDA device number
+    #[arg(long, default_value = "all", value_parser=parse_device)]
+    pub device: usize,
     /// Input audio files
     #[arg(required = true)]
     pub inputs: Vec<PathBuf>,
     /// Local .pt file or official model (s, m, paper, paper-adv). Models are cached in ./models
-    #[arg(long, default_value = "s")]
+    #[arg(long, default_value = "m")]
     pub ckpt: PathBuf,
     /// Parent folder for per-song results
     #[arg(short, long, default_value = "separated")]
@@ -65,19 +83,16 @@ pub struct Job {
     /// Comma-separated output stems (default: all)
     #[arg(long,value_delimiter=',',value_parser=clap::builder::PossibleValuesParser::new(STEMS))]
     pub stems: Vec<String>,
-    /// Omit these stems from the full set, e.g. --mix --exclude vocals
+    /// Omit these stems from the full set, e.g. --exclude vocals
     #[arg(long, value_delimiter=',', conflicts_with="stems", value_parser=clap::builder::PossibleValuesParser::new(STEMS))]
     pub exclude: Vec<String>,
-    /// Write one stereo mix of the selected stems per input file
-    #[arg(long)]
-    pub mix: bool,
     /// Fraction shared by adjacent windows, in [0,1)
     #[arg(long, default_value_t = 0.5)]
     pub overlap: f64,
     /// Maximum windows per network batch (1-16). Reduced to fit available VRAM
     #[arg(long, default_value_t = DEFAULT_BATCH_SIZE)]
     pub batch_size: usize,
-    /// 32-bit float WAV or 24-bit PCM FLAC
+    /// 32-bit float WAV, 24-bit PCM FLAC or 160 kbps stereo Opus
     #[arg(long,value_enum,default_value_t=Format::Wav)]
     pub format: Format,
     /// Replace existing output files
@@ -117,9 +132,17 @@ impl std::fmt::Display for Message {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TrackTime {
+    pub started: std::time::Instant,
+    pub fraction: f32,
+    pub finished: Option<std::time::Instant>,
+}
+
 pub struct Progress {
     pub message: Message,
     pub fraction: f32,
+    pub track: Option<TrackTime>,
 }
 
 fn starts(n: usize, segment: usize, overlap: f64) -> Vec<usize> {
@@ -202,13 +225,66 @@ impl Job {
         Ok(ids)
     }
 
-    pub fn run(&self, cancel: &AtomicBool, mut report: impl FnMut(Progress)) -> Result<()> {
-        let ids = self.selected()?;
-        let outputs = if self.mix {
-            vec!["mix"]
-        } else {
-            ids.iter().map(|&id| STEMS[id]).collect()
+    pub fn run(&self, cancel: &AtomicBool, report: impl FnMut(Progress)) -> Result<()> {
+        self.run_inner(cancel, report, None)
+    }
+
+    pub fn separate(
+        &self,
+        cancel: &AtomicBool,
+        report: impl FnMut(Progress),
+        sessions: &std::path::Path,
+    ) -> Result<PathBuf> {
+        self.separate_live(cancel, report, sessions, |_| {})
+    }
+
+    pub fn separate_live(
+        &self,
+        cancel: &AtomicBool,
+        report: impl FnMut(Progress),
+        sessions: &std::path::Path,
+        mut published: impl FnMut(&std::path::Path),
+    ) -> Result<PathBuf> {
+        use std::io::Write;
+        let mut manifest = String::new();
+        let first = self.inputs.first().context("No input file")?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_millis();
+        let name = first
+            .file_stem()
+            .context("Missing file name")?
+            .to_string_lossy();
+        let path = sessions.join(format!(
+            "{stamp}-{}.dfcompare",
+            name.chars().take(55).collect::<String>()
+        ));
+        let mut publish = |line: &str| -> Result<()> {
+            let first = manifest.is_empty();
+            manifest.push_str(line);
+            std::fs::create_dir_all(sessions)?;
+            let mut tmp = tempfile::NamedTempFile::new_in(sessions)?;
+            tmp.write_all(manifest.as_bytes())?;
+            if first {
+                tmp.persist_noclobber(&path)?;
+            } else {
+                tmp.persist(&path)?;
+            }
+            published(&path);
+            Ok(())
         };
+        self.run_inner(cancel, report, Some(&mut publish))?;
+        Ok(path)
+    }
+
+    fn run_inner(
+        &self,
+        cancel: &AtomicBool,
+        mut report: impl FnMut(Progress),
+        mut manifest: Option<&mut dyn FnMut(&str) -> Result<()>>,
+    ) -> Result<()> {
+        let ids = self.selected()?;
+        let outputs: Vec<_> = ids.iter().map(|&id| STEMS[id]).collect();
         let mut dirs = HashSet::new();
         let mut paths = Vec::new();
         for input in &self.inputs {
@@ -249,94 +325,63 @@ impl Job {
             Ok(())
         };
         check()?;
-        prepare_cuda(cancel, &mut report)?;
-        let model = model::Gpu::load(&self.ckpt, |message| {
+        let devices = if self.device == ALL_DEVICES {
+            cuda_devices()?.into_iter().map(|d| d.0).collect::<Vec<_>>()
+        } else {
+            vec![self.device]
+        };
+        ensure!(!devices.is_empty(), "No compatible CUDA devices found");
+        for &device in &devices {
+            prepare_cuda_on(device, cancel, &mut report)?;
+        }
+        let path = checkpoint::resolve(&self.ckpt, |message| {
             report(Progress {
                 message,
+                track: None,
                 fraction: 0.,
             });
             check()
         })?;
-        let seg = model.cfg.segment;
-        let window = hann(seg);
-
-        for (index, (input, (dir, files))) in self.inputs.iter().zip(paths).enumerate() {
-            check()?;
-            std::fs::create_dir_all(&dir)?;
-            let (audio, sr) =
-                audio::read(input).with_context(|| format!("Reading {}", input.display()))?;
-            let n_in = audio.len();
-            let audio = audio::resample(audio, sr, RATE);
-            let n = audio.len();
-            let offsets = starts(n, seg, self.overlap);
-            let mut norm = vec![0.; n];
-            let mut sums: Vec<Stereo> = vec![vec![[0.; 2]; n]; outputs.len()];
-            let total = self.inputs.len();
-            let batch_size = model.batch_size(self.batch_size.min(offsets.len()))?;
-            let mut done = 0;
-            while done < offsets.len() {
-                check()?;
-                let (batch, indices) = window_batch(&audio, &offsets[done..], seg, batch_size);
-                let chunk = &offsets[done..done + indices.len()];
-                let range = if chunk.len() == 1 {
-                    (done + 1).to_string()
-                } else {
-                    format!("{}–{}", done + 1, done + chunk.len())
-                };
-                let message = format!(
-                    "[{}/{}] {} · CUDA · {range}/{}",
-                    index + 1,
-                    total,
-                    input.file_name().unwrap().to_string_lossy(),
-                    offsets.len()
-                );
-                let mut progress = |fraction: f32| {
-                    report(Progress {
-                        message: message.clone().into(),
-                        fraction: (index as f32
-                            + (done as f32 + fraction * chunk.len() as f32) / offsets.len() as f32)
-                            / total as f32,
-                    })
-                };
-                progress(0.);
-                let spec = model.stft(&audio, &batch)?;
-                let results = model.forward(spec, &ids, &check, progress)?;
-                check()?;
-                let frames = model.istft(results)?;
-                // Accumulate in the original window and stem order, including for a mix.
-                let stride = seg * ids.len();
-                for (&start, i) in chunk.iter().zip(indices) {
+        scheduler::process(
+            self,
+            &ids,
+            &devices,
+            &path,
+            &check,
+            &mut report,
+            |index, track| {
+                let input = &self.inputs[index];
+                let (dir, files) = &paths[index];
+                let scheduler::Track {
+                    sums,
+                    norm,
+                    sr,
+                    n_in,
+                    ..
+                } = track;
+                std::fs::create_dir_all(dir)?;
+                for (mut stem, file) in sums.into_iter().zip(files) {
                     check()?;
-                    let stems = &frames[i * stride..(i + 1) * stride];
-                    for (i, stem) in stems.chunks_exact(seg).enumerate() {
-                        let acc = &mut sums[if self.mix { 0 } else { i }];
-                        for ((out, sample), &w) in acc[start..].iter_mut().zip(stem).zip(&window) {
-                            out[0] += w * sample[0];
-                            out[1] += w * sample[1];
-                        }
+                    for (frame, &w) in stem.iter_mut().zip(&norm) {
+                        frame[0] /= w;
+                        frame[1] /= w;
                     }
-                    for (dst, w) in norm[start..].iter_mut().zip(&window) {
-                        *dst += w;
+                    let mut stem = audio::resample(stem, RATE, sr);
+                    stem.truncate(n_in);
+                    audio::write(file, &stem, sr, self.format, self.overwrite)
+                        .with_context(|| format!("Writing {}", file.display()))?;
+                }
+                if let Some(publish) = manifest.as_deref_mut() {
+                    let mut text = String::new();
+                    text.push_str(&std::path::absolute(input)?.to_string_lossy());
+                    for (id, path) in outputs.iter().zip(files) {
+                        text.push_str(&format!("\t{id}\t{}", std::path::absolute(path)?.display()));
                     }
+                    text.push('\n');
+                    publish(&text)?;
                 }
-                done += chunk.len();
-            }
-            for (mut stem, file) in sums.into_iter().zip(files) {
-                check()?;
-                for (frame, &w) in stem.iter_mut().zip(&norm) {
-                    frame[0] /= w;
-                    frame[1] /= w;
-                }
-                let mut stem = audio::resample(stem, RATE, sr);
-                stem.truncate(n_in);
-                audio::write(&file, &stem, sr, self.format, self.overwrite)
-                    .with_context(|| format!("Writing {}", file.display()))?;
-            }
-            report(Progress {
-                message: format!("{} -> {}", input.display(), dir.display()).into(),
-                fraction: (index + 1) as f32 / total as f32,
-            });
-        }
-        Ok(())
+                Ok(())
+            },
+        )
     }
 }
